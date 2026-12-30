@@ -1,4 +1,4 @@
-"""Bout en bout : un faux Garmin sur 127.0.0.1, et le serveur lancé en stdio comme par Claude Desktop."""
+"""End to end: a fake Garmin on 127.0.0.1, and the server started over stdio as Claude Desktop does."""
 
 import asyncio
 import base64
@@ -19,7 +19,7 @@ from mcp.client.stdio import stdio_client
 
 import garmin_data as g
 
-KEY = "cle-secrete-de-test"
+KEY = "secret-test-key"
 EXE = str(Path(sys.executable).parent / "garmin-mcp")
 
 
@@ -30,7 +30,7 @@ def jwt(n):
 
 def activity(i, day, km=10.0, kind="running"):
     return {
-        "activityId": i, "activityName": f"Sortie {i}", "startTimeLocal": f"{day} 07:00:00",
+        "activityId": i, "activityName": f"Run {i}", "startTimeLocal": f"{day} 07:00:00",
         "activityType": {"typeKey": kind}, "distance": km * 1000, "duration": km * 360, "averageHR": 150.0,
         "ownerId": 42, "startLatitude": 12.34, "startLongitude": 56.78, "vO2MaxValue": 50.0,
         "hrTimeInZone_1": 60, "hrTimeInZone_2": 1200,
@@ -71,7 +71,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(401, "expired")
         for prefix, status in s.fail.items():
             if url.path.startswith(prefix):
-                return self.answer(status, "non")
+                return self.answer(status, "no")
         p = url.path
         if p.endswith("search/activities"):
             if q.get("activityType") == "trail_running":
@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/hrv-service/hrv/daily/"):
             a, b = (date.fromisoformat(x) for x in p.split("/")[-2:])
             if (b - a).days >= 10:
-                return self.answer(400, "too long")  # force le découpage
+                return self.answer(400, "too long")  # forces splitting
             days = [a + timedelta(days=i) for i in range((b - a).days + 1)]
             return self.answer(200, {"hrvSummaries": [
                 {"calendarDate": str(d), "lastNightAvg": 40 + d.day % 2, "status": "BALANCED",
@@ -102,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
         if "bodyBattery" in p:
             return self.answer(200, [{"date": q["startDate"], "charged": 60, "drained": 55, "bodyBatteryValuesArray": [[1, 20], [2, 81], [3, None]]}])
         if "dailysummaries" in p:
-            return self.answer(200, {"nouveau": [{"champ": "valeur-privee"}]})  # forme inconnue
+            return self.answer(200, {"new": [{"field": "private-value"}]})  # unknown shape
         if p.startswith("/activity-service/activity/"):
             return self.answer(200, {"activityId": 7, "summaryDTO": {"startLatitude": 12.3, "distance": 1}, "userProfileId": 42})
         if "heartRateZones" in p:
@@ -126,7 +126,7 @@ def garmin(tmp_path):
 
 
 def ask(garmin, *calls):
-    """Lance le vrai serveur en stdio et renvoie (erreur ?, réponse) pour chaque appel."""
+    """Starts the real server over stdio and returns (is error, answer) for each call."""
 
     async def go():
         async with stdio_client(StdioServerParameters(command=EXE, env=garmin.env)) as (r, w):
@@ -150,7 +150,7 @@ def test_activities(garmin):
         garmin,
         ("list_activities", {"limit": 2}),
         ("list_activities", {"limit": 200}),
-        ("list_activities", {"name_contains": "sortie 751"}),
+        ("list_activities", {"name_contains": "run 751"}),
         ("list_activities", {"activity_type": "trail_running", "limit": 1}),
     )
     assert not (e1 or e2 or e3 or e4)
@@ -183,14 +183,14 @@ def test_health(garmin):
         ("get_body_battery", {"start_date": "2026-12-30", "end_date": "2026-12-30"}),
         ("get_daily_summary", {}),
     )
-    assert [r["days"] for r in hrv[1]["rows"]] == [30, 30]  # aucun jour perdu par le découpage
+    assert [r["days"] for r in hrv[1]["rows"]] == [30, 30]  # no day lost when splitting
     assert hrv[1]["rows"][0]["last_night_ms"] == 40.5 and hrv[1]["rows"][0]["status"] == {"BALANCED": 30}
     assert vo2[1]["rows"] == [{"date": "2026-12-20", "sport": "running", "vo2max": 49.6}]
     assert {r["sport"]: r["vo2max"] for r in vo2all[1]["rows"]} == {"running": 49.6, "cycling": 44.0}
     assert sleep[1]["rows"][0] | {"bedtime": "00:00", "sleep_h": 6.5, "score": 75.0, "days": 2} == sleep[1]["rows"][0]
     assert weight[1]["rows"] == [{"date": "2026-12-01", "kg": 55.3, "body_fat_pct": 11.2}]
     assert battery[1]["rows"][0]["highest"] == 81 and battery[1]["rows"][0]["lowest"] == 20
-    assert unknown[1]["rows"] == [] and "nouveau" in json.dumps(unknown[1]) and "valeur-privee" not in json.dumps(unknown[1])
+    assert unknown[1]["rows"] == [] and "new" in json.dumps(unknown[1]) and "private-value" not in json.dumps(unknown[1])
 
 
 def test_detail_has_no_identity_nor_gps(garmin):
@@ -211,26 +211,26 @@ def test_errors_are_sentences(garmin):
         garmin,
         ("get_weight", {}),
         ("get_heart_rate_zones", {}),
-        ("garmin_get", {"path": "/rien"}),
+        ("garmin_get", {"path": "/nothing"}),
         ("garmin_get", {"path": "/a/../b"}),
         ("get_sleep", {"start_date": "2023-01-01", "end_date": "2026-01-01"}),
         ("get_sleep", {"start_date": "2026-02-01", "end_date": "2026-01-01"}),
     )
     assert all(err for err, _ in got)
-    for (_, text), word in zip(got, ["429", "500", "404", "chemin", "trop longue", "après"], strict=True):
+    for (_, text), word in zip(got, ["429", "500", "404", "path must", "too long", "after"], strict=True):
         assert word in text
 
 
 def test_bad_key_and_missing_key(garmin):
     file = garmin.home / ".config/garmin/connect-personal-api-key"
-    file.write_text("fausse")
-    assert "refuse la clé" in ask(garmin, ("get_weight", {}))[0][1]
+    file.write_text("wrong")
+    assert "refused the API key" in ask(garmin, ("get_weight", {}))[0][1]
     file.unlink()
     assert "garmin-mcp setup" in ask(garmin, ("get_weight", {}))[0][1]
 
 
 def test_key_never_leaves_in_clear_text(garmin):
-    garmin.env["GARMIN_PERSONAL_API_BASE_URL"] = "http://exemple.fr"
+    garmin.env["GARMIN_PERSONAL_API_BASE_URL"] = "http://example.com"
     err, text = ask(garmin, ("get_weight", {}))[0]
     assert err and "https" in text
 
@@ -249,16 +249,16 @@ def test_commands(garmin):
     run = lambda *a: subprocess.run([EXE, *a], env=garmin.env, capture_output=True, text=True, timeout=30)  # noqa: E731
     out = run("check")
     assert out.returncode == 0, out.stdout  + out.stderr
-    assert "VO2 max : 2 ligne" in out.stdout and "vide    Résumé quotidien" in out.stdout
-    for private in ("valeur-privee", "49.6", "55.3", KEY, "Sortie 1"):
+    assert "VO2 max: 2 row" in out.stdout and "empty   Daily summary" in out.stdout
+    for private in ("private-value", "49.6", "55.3", KEY, "Run 1"):
         assert private not in out.stdout + out.stderr
     assert json.loads(run("config").stdout)["mcpServers"]["garmin"]["command"] == EXE
-    assert run("nimporte").returncode == 2
+    assert run("whatever").returncode == 2
     (garmin.home / ".config/garmin/connect-personal-api-key").unlink()
     assert run("check").stdout.count("garmin-mcp setup") == 1
 
 
-@pytest.mark.parametrize(("key", "saved"), [(KEY + "\n", True), ("autre-cle-9f\n", False)])
+@pytest.mark.parametrize(("key", "saved"), [(KEY + "\n", True), ("other-key-9f\n", False)])
 def test_setup(garmin, key, saved):
     import pty
 
@@ -268,7 +268,7 @@ def test_setup(garmin, key, saved):
     if pid == 0:
         os.execve(EXE, [EXE, "setup"], garmin.env)
     shown = b""
-    while "Clé API Garmin".encode() not in shown:
+    while "Garmin API key".encode() not in shown:
         shown += os.read(fd, 1024)
     os.write(fd, key.encode())
     try:

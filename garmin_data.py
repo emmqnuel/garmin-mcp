@@ -1,7 +1,7 @@
-"""Accès à Garmin et mise en forme des données. Aucune notion de MCP ici.
+"""Access to Garmin and data shaping. Nothing about MCP here.
 
-Garmin s'occupe de l'authentification et des URL (client officiel). Ce module ajoute :
-limite de débit, découpage des longues périodes, suppression des champs privés, tableaux compacts.
+Garmin's official client handles authentication and URLs. This module adds a rate limit,
+splitting of long periods, removal of private fields, and compact tables.
 """
 
 from __future__ import annotations
@@ -27,21 +27,21 @@ from garmin_personal_api import (
 )
 
 KEY_PAGE = "https://connect.garmin.com/app/settings/personalApiToken"
-CALLS_PER_MINUTE = 90  # Garmin répond 429 vers 100 requêtes rapprochées (observé par la communauté)
-PAGE = 100  # au-delà d'environ 190 activités par page, Garmin répond 500 (idem)
+CALLS_PER_MINUTE = 90  # Garmin answers 429 at about 100 requests in a short time (seen by the community)
+PAGE = 100  # above about 190 activities per page, Garmin answers 500 (same source)
 CHUNK_DAYS = 31
 MAX_DAYS = 400
 
 
 class GarminError(Exception):
-    """Erreur attendue, avec un message lisible par Claude et par un humain."""
+    """An expected error, with a message that both Claude and a person can read."""
 
 
-# --------------------------------------------------------------------------- accès réseau
+# --------------------------------------------------------------------------- network access
 
 
 class Garmin:
-    """Un appel = un jeton valide, une place dans la limite de débit, une erreur claire."""
+    """One call = a valid token, a slot in the rate limit, a clear error."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -57,15 +57,15 @@ class Garmin:
                 except HttpError as e:
                     if e.status_code != 401 or e.method != "GET":
                         raise
-                    return self._once(request, force=True)  # jeton révoqué avant son échéance
+                    return self._once(request, force=True)  # token revoked before it expired
             except HttpError as e:
                 raise GarminHttpError(e) from None
             except requests.RequestException as e:
                 raise GarminError(
-                    f"Garmin est injoignable ({type(e).__name__}). Vérifie la connexion et réessaie."
+                    f"Garmin can't be reached ({type(e).__name__}). Check the connection and try again."
                 ) from None
             except (GarminPersonalApiError, OSError) as e:
-                raise GarminError(f"Problème de clé ou de jeton : {e}") from None
+                raise GarminError(f"Problem with the key or token: {e}") from None
 
     def _once(self, request: Callable[[GarminPersonalApiClient], Any], *, force: bool) -> Any:
         key = api_key()
@@ -73,7 +73,7 @@ class Garmin:
         while self._sent and now - self._sent[0] >= 60:
             self._sent.popleft()
         if len(self._sent) >= CALLS_PER_MINUTE:
-            raise GarminError("Trop d'appels à Garmin en une minute. Attends une minute, puis réessaie.")
+            raise GarminError("Too many calls to Garmin in one minute. Wait a minute, then try again.")
         self._sent.append(now)
         token = PersonalApiAuthenticator(session=self._session).obtain_token(
             key, force_refresh=force
@@ -87,7 +87,7 @@ class Garmin:
         end: date,
         chunk: int = CHUNK_DAYS,
     ) -> list[Any]:
-        """Une réponse par tranche. Si Garmin refuse une tranche (400), elle est coupée en deux."""
+        """One answer per chunk. If Garmin refuses a chunk (400), it is split in two."""
         answers: list[Any] = []
         for a, b in chunks(start, end, chunk):
             try:
@@ -106,34 +106,34 @@ class GarminHttpError(GarminError):
         path = urlsplit(e.url).path
         if e.method == "POST" and e.status_code in (400, 401, 403):
             text = (
-                f"Garmin refuse la clé API (HTTP {e.status_code}) : fausse, expirée ou supprimée. "
-                f"Crée une clé sur {KEY_PAGE}, puis lance « garmin-mcp setup »."
+                f"Garmin refused the API key (HTTP {e.status_code}): wrong, expired or deleted. "
+                f"Create a key at {KEY_PAGE}, then run `garmin-mcp setup`."
             )
         elif e.status_code == 429:
-            text = "Garmin limite le débit (HTTP 429). Attends quelques minutes, puis réessaie."
+            text = "Garmin is rate limiting (HTTP 429). Wait a few minutes, then try again."
         elif e.status_code == 404:
-            text = f"Garmin n'a rien à cette adresse (HTTP 404) : {path}"
+            text = f"Garmin has nothing at this path (HTTP 404): {path}"
         else:
-            text = f"Garmin répond HTTP {e.status_code} pour {path}"
+            text = f"Garmin answered HTTP {e.status_code} for {path}"
         super().__init__(text)
 
 
 def api_key() -> str:
-    """Relue à chaque appel : une clé renouvelée sert tout de suite, sans redémarrer Claude."""
+    """Read again on each call: a renewed key works at once, without restarting Claude."""
     try:
         return resolve_api_key()
     except (GarminPersonalApiError, OSError):
-        raise GarminError("Aucune clé API Garmin lisible. Lance « garmin-mcp setup » dans le Terminal.") from None
+        raise GarminError("No readable Garmin API key. Run `garmin-mcp setup` in a terminal.") from None
 
 
 def check_base_url() -> None:
-    """La clé ne doit jamais partir en clair : https, sauf vers cette machine (tests)."""
+    """The key must never travel unencrypted: https, except to this machine (tests)."""
     url = os.environ.get("GARMIN_PERSONAL_API_BASE_URL")
     if url is None:
         return
     parts = urlsplit(url)
     if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost"):
-        raise GarminError("GARMIN_PERSONAL_API_BASE_URL doit commencer par https://")
+        raise GarminError("GARMIN_PERSONAL_API_BASE_URL must start with https://")
 
 
 # --------------------------------------------------------------------------- dates
@@ -143,9 +143,9 @@ def period(start: date | None, end: date | None, default_days: int, max_days: in
     end = end or date.today()
     start = start or end - timedelta(days=default_days - 1)
     if start > end:
-        raise GarminError("La date de début est après la date de fin.")
+        raise GarminError("The start date is after the end date.")
     if (end - start).days + 1 > max_days:
-        raise GarminError(f"Période trop longue : {max_days} jours maximum par appel. Découpe-la.")
+        raise GarminError(f"Period too long: {max_days} days at most per call. Split it.")
     return start, end
 
 
@@ -157,12 +157,12 @@ def chunks(start: date, end: date, size: int) -> Iterator[tuple[date, date]]:
 
 
 def bucket(day: str, group: str) -> str:
-    """Le lundi de la semaine, ou le mois, d'une date ISO."""
+    """The Monday of the week, or the month, of an ISO date."""
     d = date.fromisoformat(day[:10])
     return day[:7] if group == "month" else (d - timedelta(days=d.weekday())).isoformat()
 
 
-# --------------------------------------------------------------------------- petits outils
+# --------------------------------------------------------------------------- helpers
 
 _PRIVATE = re.compile(
     r"^(userProfile(Pk|Id)|userId|profileId|owner\w*|userInfoDto|displayName|deviceId|unitId"
@@ -174,7 +174,7 @@ _PRIVATE = re.compile(
 
 
 def clean(value: Any) -> Any:
-    """Retire, à toute profondeur, l'identité, les identifiants d'appareil, le GPS et les vides."""
+    """Removes identity, device ids, GPS and empty values, at any depth."""
     if isinstance(value, dict):
         return {k: clean(v) for k, v in value.items() if v is not None and not _PRIVATE.match(k)}
     if isinstance(value, list):
@@ -217,13 +217,13 @@ def pace(meters: Any, seconds: Any) -> str | None:
 
 
 def rows_in(answer: Any, *names: str) -> list[dict[str, Any]]:
-    """La liste d'objets d'une réponse, qu'elle soit nue ou rangée sous un des noms donnés."""
+    """The list of objects in an answer, whether bare or under one of the given names."""
     if isinstance(answer, dict):
         answer = next((answer[n] for n in names if isinstance(answer.get(n), list)), [])
     return [r for r in answer if isinstance(r, dict)] if isinstance(answer, list) else []
 
 
-# --------------------------------------------------------------------------- activités
+# --------------------------------------------------------------------------- activities
 
 
 def activity_row(a: dict[str, Any]) -> dict[str, Any]:
@@ -260,8 +260,8 @@ def activity_row(a: dict[str, Any]) -> dict[str, Any]:
 def activities(
     garmin: Garmin, start: date | None, end: date | None, kind: str | None, most: int
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Les activités brutes, de la plus récente à la plus ancienne, et s'il en reste d'autres."""
-    found: dict[Any, dict[str, Any]] = {}  # par id : une synchro pendant la pagination décale les pages
+    """Raw activities, newest first, and whether more remain."""
+    found: dict[Any, dict[str, Any]] = {}  # by id: a sync while paging shifts the pages
     field, offset = "activity_type", 0
     while True:
         size = min(PAGE, most + 1 - offset)
@@ -275,7 +275,7 @@ def activities(
         try:
             answer = garmin.call(ask)
         except GarminHttpError as e:
-            # Garmin distingue le type parent (running) du sous-type (trail_running)
+            # Garmin separates the parent type (running) from the subtype (trail_running)
             if e.status != 400 or not kind or field == "activity_sub_type":
                 raise
             field = "activity_sub_type"
@@ -290,7 +290,7 @@ def activities(
 
 
 def volume(rows: list[dict[str, Any]], start: date, end: date, group: str) -> list[dict[str, Any]]:
-    """Totaux par semaine ou par mois. Les périodes sans séance restent, à zéro : une coupure se voit."""
+    """Totals per week or month. Periods without a session stay, at zero, so a break is visible."""
     by: dict[str, list[dict[str, Any]]] = {}
     day = start
     while day <= end:
@@ -325,11 +325,11 @@ def volume(rows: list[dict[str, Any]], start: date, end: date, group: str) -> li
     return out
 
 
-# --------------------------------------------------------------------------- santé
+# --------------------------------------------------------------------------- health
 
 
 def _clock(ms: Any) -> str | None:
-    # les champs *Local sont l'heure locale codée comme de l'UTC
+    # *Local fields are local time encoded as if it were UTC
     n = number(ms)
     return None if n is None else datetime.fromtimestamp(n / 1000, UTC).strftime("%H:%M")
 
@@ -424,7 +424,7 @@ def weight_rows(answer: Any) -> list[dict[str, Any]]:
         kg = number(w.get("weight"))
         day = d.get("summaryDate") or w.get("calendarDate")
         if kg and day:
-            # Garmin documente des kilogrammes mais répond en grammes
+            # Garmin documents kilograms but answers in grams
             grams = 1000 if kg > 500 else 1
             muscle = number(w.get("muscleMass"))
             out.append(
@@ -441,7 +441,7 @@ def weight_rows(answer: Any) -> list[dict[str, Any]]:
 
 
 def vo2_rows(answer: Any, sport: str = "running") -> list[dict[str, Any]]:
-    """La forme de cet endpoint récent n'est pas documentée : on cherche les champs vo2Max à toute profondeur."""
+    """The shape of this recent endpoint is undocumented, so look for vo2Max fields at any depth."""
     out: list[dict[str, Any]] = []
 
     def walk(value: Any, under: str, day: str | None) -> None:
@@ -466,7 +466,7 @@ def vo2_rows(answer: Any, sport: str = "running") -> list[dict[str, Any]]:
 
 
 def averaged(rows: list[dict[str, Any]], group: str) -> list[dict[str, Any]]:
-    """Moyenne des champs numériques par semaine ou par mois ; « days » dit sur combien de jours."""
+    """Averages of the numeric fields per week or month; `days` says over how many days."""
     if group == "day":
         return sorted(rows, key=lambda r: r["date"])
     by: dict[str, list[dict[str, Any]]] = {}
@@ -480,7 +480,7 @@ def averaged(rows: list[dict[str, Any]], group: str) -> list[dict[str, Any]]:
             if all(number(v) is not None for v in values):
                 row[key] = round(fmean(values), 1)
             elif key in ("bedtime", "wake"):
-                # minuit est au milieu des couchers : on compte les heures depuis midi pour le coucher
+                # bedtimes fall on both sides of midnight, so count them from noon
                 shift = 720 if key == "bedtime" else 0
                 minutes = [(int(v[:2]) * 60 + int(v[3:]) - shift) % 1440 for v in values]
                 m = (round(fmean(minutes)) + shift) % 1440
@@ -492,9 +492,9 @@ def averaged(rows: list[dict[str, Any]], group: str) -> list[dict[str, Any]]:
 
 
 def shape(value: Any, depth: int = 3) -> Any:
-    """Les noms de champs et les types, jamais les valeurs : sans risque à partager pour un diagnostic."""
+    """Field names and types, never values: safe to share when diagnosing."""
     if isinstance(value, dict):
         return {"#" if k.isdigit() else k: shape(v, depth - 1) for k, v in clean(value).items()} if depth else "{…}"
     if isinstance(value, list):
-        return [shape(value[0], depth - 1), f"× {len(value)}"] if value and depth else f"liste de {len(value)}"
+        return [shape(value[0], depth - 1), f"× {len(value)}"] if value and depth else f"list of {len(value)}"
     return type(value).__name__
