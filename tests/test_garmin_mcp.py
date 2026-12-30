@@ -2,12 +2,15 @@
 
 import asyncio
 import base64
+import io
 import json
 import os
+import struct
 import subprocess
 import sys
 import threading
 import time
+import zipfile
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,6 +40,55 @@ def activity(i, day, km=10.0, kind="running"):
     }  # fmt: skip
 
 
+# FIT fields of a lap: number -> (size, base type, struct code)
+LAP = {3: (4, 0x85, "i"), 7: (4, 0x86, "I"), 8: (4, 0x86, "I"), 9: (4, 0x86, "I"), 15: (1, 2, "B"), 16: (1, 2, "B"),
+       17: (1, 2, "B"), 19: (2, 0x84, "H"), 21: (2, 0x84, "H"), 22: (2, 0x84, "H"), 23: (1, 0, "B"), 24: (1, 0, "B"),
+       25: (1, 0, "B"), 80: (1, 2, "B"), 161: (4, 0x86, "I")}  # fmt: skip
+
+
+def fit(*laps):
+    """A small but valid FIT file. Each lap maps field numbers to raw values; a missing one is written as invalid."""
+    empty = {"i": 0x7FFFFFFF, "I": 0xFFFFFFFF, "H": 0xFFFF, "B": 0xFF}
+    body = bytes([0x40, 0, 0]) + struct.pack("<HB", 0, 1) + bytes([0, 1, 0]) + bytes([0, 4])  # file_id: an activity
+    body += bytes([0x41, 0, 0]) + struct.pack("<HB", 19, len(LAP)) + b"".join(bytes([n, *LAP[n][:2]]) for n in LAP)
+    for lap in laps:
+        body += b"\x01" + b"".join(struct.pack("<" + c, lap.get(n, empty[c])) for n, (_, _, c) in LAP.items())
+
+    def crc(data):
+        c = 0
+        for byte in data:
+            c ^= byte
+            for _ in range(8):
+                c = c >> 1 ^ (0xA001 if c & 1 else 0)
+        return struct.pack("<H", c)
+
+    head = struct.pack("<BBHI4s", 14, 0x20, 2132, len(body), b".FIT")
+    head += crc(head)
+    return head + body + crc(head + body)
+
+
+def zipped(content, name="7_ACTIVITY.fit"):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr(name, content)
+    return out.getvalue()
+
+
+RUN = {25: 1, 3: 100_000_000}  # running, with a start latitude
+FILES = {
+    "7": zipped(fit(
+        RUN | {23: 2, 24: 0, 9: 200_000, 8: 720_000, 7: 750_000, 15: 130, 16: 140, 17: 82, 80: 64, 21: 12, 22: 3, 161: 2_800},
+        RUN | {23: 5, 24: 2, 9: 100_000, 8: 240_000, 7: 240_000, 15: 165, 16: 172, 17: 90, 80: 0, 19: 300},
+        RUN | {23: 1, 24: 1, 9: 0, 8: 60_000, 7: 60_000, 15: 120},
+        {25: 2, 23: 0, 24: 7, 9: 1_000_000, 8: 1_200_000, 7: 1_200_000, 17: 85, 80: 0})),
+    "8": zipped(fit()),
+    "9": zipped("<gpx/>", "9.gpx"),
+    "10": b"not a zip",
+    "11": b"",
+    "12": zipped(fit(RUN)[:-9]),
+}  # fmt: skip
+
+
 class FakeGarmin(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
@@ -49,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): ...
 
     def answer(self, status, body):
-        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -105,6 +157,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, {"new": [{"field": "private-value"}]})  # unknown shape
         if p.startswith("/activity-service/activity/"):
             return self.answer(200, {"activityId": 7, "summaryDTO": {"startLatitude": 12.3, "distance": 1}, "userProfileId": 42})
+        if p.startswith("/download-service/files/activity/"):
+            name = p.rsplit("/", 1)[1]
+            return self.answer(200, FILES[name]) if name in FILES else self.answer(404, "")
         if "heartRateZones" in p:
             return self.answer(200, [{"sport": "DEFAULT", "zone1Floor": 100}])
         return self.answer(404, "")
@@ -133,7 +188,7 @@ def ask(garmin, *calls):
             async with ClientSession(r, w) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
-                assert len(tools) == 11 and all(t.annotations.read_only_hint for t in tools)
+                assert len(tools) == 12 and all(t.annotations.read_only_hint for t in tools)
                 out = []
                 for name, args in calls:
                     result = await session.call_tool(name, args)
@@ -196,6 +251,27 @@ def test_health(garmin):
 def test_detail_has_no_identity_nor_gps(garmin):
     [(_, out)] = ask(garmin, ("get_activity", {"activity_id": 7}))
     assert out == {"activityId": 7, "summaryDTO": {"distance": 1}}
+
+
+def test_laps(garmin):
+    (err, out), (e2, none) = ask(garmin, ("get_laps", {"activity_id": 7}), ("get_laps", {"activity_id": 8}))
+    assert not err and not e2
+    assert out["rows"] == [
+        {"lap": 1, "kind": "warmup", "trigger": "manual", "km": 2.0, "duration": "0:12:00", "paused_s": 30, "pace": "6:00/km",
+         "gap": "5:57/km", "avg_hr": 130, "max_hr": 140, "cadence": 165, "ascent_m": 12, "descent_m": 3},
+        {"lap": 2, "kind": "interval", "trigger": "distance", "km": 1.0, "duration": "0:04:00", "pace": "4:00/km",
+         "avg_hr": 165, "max_hr": 172, "cadence": 180, "power_w": 300},
+        {"lap": 3, "kind": "rest", "trigger": "time", "duration": "0:01:00", "avg_hr": 120},
+        {"lap": 4, "kind": "active", "trigger": "session_end", "km": 10.0, "duration": "0:20:00", "kmh": 30.0, "cadence": 85},
+    ]  # fmt: skip
+    assert none["rows"] == [] and "no laps" in none["note"]
+
+
+def test_laps_without_a_usable_file(garmin):
+    got = ask(garmin, *(("get_laps", {"activity_id": i}) for i in (9, 10, 11, 12, 13)))
+    assert all(err for err, _ in got)
+    for (_, text), word in zip(got, ["no readable", "no readable", "no readable", "decoded", "404"], strict=True):
+        assert word in text
 
 
 def test_revoked_token_is_renewed(garmin):

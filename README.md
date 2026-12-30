@@ -73,6 +73,7 @@ If you move the folder, repeat steps 3 and 6: the configuration holds an absolut
 |---|---|
 | `list_activities` | Activities: pace, HR, zones, load, VO2 max of the session |
 | `get_activity` | Details of one activity |
+| `get_laps` | Laps of one activity: pace, HR, cadence, power, climb |
 | `training_volume` | Volume per week or month, up to 4 years per call |
 | `get_sleep` | Sleep: duration, phases, score, bedtime and wake time |
 | `get_hrv` | Overnight HRV, balanced range, status |
@@ -85,13 +86,14 @@ If you move the folder, repeat steps 3 and 6: the configuration holds an absolut
 
 The health tools that cover a period accept `group` = `day`, `week` or `month`, and 400 days per call.
 
-There are no race predictions or personal records: Garmin's official client has no endpoint for them. There are no laps yet: they are planned for v2, from the FIT files.
+There are no race predictions or personal records: Garmin's official client has no endpoint for them.
 
 ## Privacy
 
 - The key is sent only to Garmin, over HTTPS. Claude never sees it.
 - Your name, device ids and GPS coordinates are removed from the answers. Activity names stay, and can contain a town.
 - Claude reads the rest, so it goes to Anthropic like anything in a chat.
+- Laps come from the activity's original FIT file, which is read in memory. Its GPS track is never read out.
 - No training data is stored on disk. Only the key and a 24-hour token are, in `~/.config/garmin`.
 
 ## Maintenance
@@ -118,7 +120,7 @@ If you publish charts or results made with this data, [credit Garmin as the sour
 - `garmin_mcp.py`: the MCP tools and the commands.
 - `tests/`: the real server, started as Claude starts it, against a fake Garmin, plus the shapes of real Garmin answers with invented values. No key needed: `uv run pytest`.
 
-Authentication and URLs come from [Garmin's official client](https://github.com/garmin/connect-personal-api-python) (Apache 2.0).
+Authentication and URLs come from [Garmin's official client](https://github.com/garmin/connect-personal-api-python) (Apache 2.0). FIT files are decoded by [fitdecode](https://github.com/polyvertex/fitdecode) (MIT).
 
 The shape of some Garmin answers is not clearly documented. When an answer is not recognised, the tool says so and shows its structure instead of returning an unexplained empty table.
 
