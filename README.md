@@ -1,6 +1,14 @@
-# garmin-mcp
+# Garmin MCP
 
 Your own local MCP server: Claude reads your Garmin Connect data, live and read-only.
+
+> **Unofficial project.** Not affiliated with, endorsed by or supported by Garmin or Anthropic. Garmin, Garmin Connect and Body Battery are trademarks of Garmin Ltd. or its subsidiaries.
+
+## Before you start
+
+- **Use your own key, for your own data.** Garmin's Personal API is for individuals and [not for commercial use](https://developer.garmin.com/gc-developer-program/personal/personal-faq/). Read the terms Garmin shows when you create the key. Never share the key.
+- **Tested with one Garmin account, on macOS.** Other watches may send other fields, or none for some data.
+- **Not medical advice.** Watch data are estimates, and Claude can misread them.
 
 ```
 Claude Desktop ──stdio──> garmin-mcp (your Mac) ──https──> Garmin Personal API
@@ -81,7 +89,7 @@ There are no race predictions or personal records: Garmin's official client has 
 
 ## Privacy
 
-- The key is sent only to Garmin, over HTTPS.
+- The key is sent only to Garmin, over HTTPS. Claude never sees it.
 - Your name, device ids and GPS coordinates are removed from the answers. Activity names stay, and can contain a town.
 - Claude reads the rest, so it goes to Anthropic like anything in a chat.
 - No training data is stored on disk. Only the key and a 24-hour token are, in `~/.config/garmin`.
@@ -98,12 +106,22 @@ There are no race predictions or personal records: Garmin's official client has 
 
 Claude Desktop log: `~/Library/Logs/Claude/mcp-server-garmin.log`.
 
+## Reporting a problem
+
+Open an issue with the output of `.venv/bin/garmin-mcp check`: it has no personal values. Never post your key, anything from `~/.config/garmin`, or Claude's answers about your health.
+
+If you publish charts or results made with this data, [credit Garmin as the source](https://developer.garmin.com/brand-guidelines/api-brand-guidelines/).
+
 ## The code
 
 - `garmin_data.py`: calls to Garmin, rate limit, splitting of periods, tables.
 - `garmin_mcp.py`: the MCP tools and the commands.
-- `tests/`: the real server, started as Claude starts it, against a fake Garmin.
+- `tests/`: the real server, started as Claude starts it, against a fake Garmin, plus the shapes of real Garmin answers with invented values. No key needed: `uv run pytest`.
 
 Authentication and URLs come from [Garmin's official client](https://github.com/garmin/connect-personal-api-python) (Apache 2.0).
 
 The shape of some Garmin answers is not clearly documented. When an answer is not recognised, the tool says so and shows its structure instead of returning an unexplained empty table.
+
+## License
+
+[MIT](LICENSE). It covers this code, not Garmin's API, data or trademarks.
