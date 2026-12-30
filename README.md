@@ -1,4 +1,4 @@
-# Garmin MCP
+# MCP for Garmin Connect
 
 Your own local MCP server: Claude reads your Garmin Connect data, live and read-only.
 
