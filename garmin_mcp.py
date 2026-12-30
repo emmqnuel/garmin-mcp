@@ -31,7 +31,7 @@ End = Annotated[date | None, Field(description="Last day, included, YYYY-MM-DD. 
 garmin = Garmin()
 server = MCPServer(
     "garmin",
-    version="1.0.0",
+    version="1.1.0",
     log_level="WARNING",
     instructions=(
         "The user's Garmin Connect data, read-only, fetched live on each call. "
@@ -105,6 +105,18 @@ def list_activities(
 def get_activity(activity_id: Annotated[int, Field(gt=0)]) -> Any:
     """The full details of one activity (id from list_activities), without GPS coordinates."""
     return g.clean(garmin.call(lambda c: c.get_activity(activity_id)))
+
+
+@tool
+def get_laps(activity_id: Annotated[int, Field(gt=0)]) -> dict[str, Any]:
+    """The laps of one activity (id from list_activities): distance, time, pace, HR, cadence, power, climb.
+
+    The tool for intervals. `trigger` says what ended the lap: manual (lap button), distance or time (auto lap),
+    session_end. `kind` is the watch's label (warmup, active, interval, rest, recovery, cooldown): outside a
+    structured workout, every lap can have the same one. `duration` is timer time, without `paused_s`.
+    """
+    rows = g.lap_rows(g.activity_file(garmin, activity_id))
+    return {"rows": rows} if rows else {"rows": [], "note": "The file has no laps, as is usual for strength training."}
 
 
 @tool

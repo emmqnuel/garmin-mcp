@@ -6,9 +6,11 @@ splitting of long periods, removal of private fields, and compact tables.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import threading
+import zipfile
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -17,6 +19,7 @@ from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
+import fitdecode
 import requests
 from garmin_personal_api import (
     GarminPersonalApiClient,
@@ -31,6 +34,7 @@ CALLS_PER_MINUTE = 90  # Garmin answers 429 at about 100 requests in a short tim
 PAGE = 100  # above about 190 activities per page, Garmin answers 500 (same source)
 CHUNK_DAYS = 31
 MAX_DAYS = 400
+MAX_FIT_BYTES = 50_000_000  # unzipped; a run of one hour is about 0.2 MB
 
 
 class GarminError(Exception):
@@ -323,6 +327,77 @@ def volume(rows: list[dict[str, Any]], start: date, end: date, group: str) -> li
             )
         )
     return out
+
+
+# --------------------------------------------------------------------------- laps
+
+
+def activity_file(garmin: Garmin, activity_id: int) -> bytes:
+    """The original FIT file of an activity. It stays in memory: nothing is written to disk."""
+
+    def ask(c: GarminPersonalApiClient) -> bytes:
+        try:
+            return c.download_activity(activity_id)
+        except HttpError:
+            raise
+        except GarminPersonalApiError:
+            return b""  # the client's way to say the answer was empty
+
+    content = garmin.call(ask)
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            files = [f for f in z.infolist() if f.filename.lower().endswith(".fit")]
+            if files and files[0].file_size <= MAX_FIT_BYTES:
+                return z.read(files[0])
+    except zipfile.BadZipFile:
+        pass
+    raise GarminError("This activity has no readable FIT file: it was probably typed in by hand or imported.")
+
+
+def lap_rows(fit: bytes) -> list[dict[str, Any]]:
+    """One row per lap, in the order of the file. GPS positions are never read."""
+    try:
+        with fitdecode.FitReader(io.BytesIO(fit)) as messages:
+            laps = [m for m in messages if isinstance(m, fitdecode.FitDataMessage) and m.name == "lap"]
+    except fitdecode.FitError as e:
+        raise GarminError(f"Garmin's file for this activity can't be decoded ({type(e).__name__}).") from None
+    return [_lap_row(i, m) for i, m in enumerate(laps, 1)]
+
+
+def _lap_row(n: int, lap: Any) -> dict[str, Any]:
+    def get(name: str | int) -> Any:
+        return lap.get_value(name, fallback=None)
+
+    def word(name: str) -> str | None:
+        value = get(name)
+        return value if isinstance(value, str) else None
+
+    on_foot = word("sport") in ("running", "walking", "hiking")
+    meters, seconds, elapsed = number(get("total_distance")), number(get("total_timer_time")), number(get("total_elapsed_time"))
+    cadence = number(get("avg_cadence"))
+    if cadence is not None:
+        cadence += number(get("avg_fractional_cadence")) or 0
+    gap = number(get(161))  # avg_grade_adjusted_speed in mm/s, a field that fitdecode does not name yet
+    return compact(
+        {
+            "lap": n,
+            "kind": word("intensity"),
+            "trigger": word("lap_trigger"),
+            "km": scaled(meters, 1000, 3) or None,
+            "duration": hms(seconds) if seconds is not None else None,
+            "paused_s": round(elapsed - seconds) or None if elapsed is not None and seconds is not None else None,
+            "pace": pace(meters, seconds) if on_foot else None,
+            "gap": pace(gap / 1000, 1) if on_foot and gap else None,
+            "kmh": round(meters / seconds * 3.6, 1) if not on_foot and meters and seconds else None,
+            "avg_hr": scaled(get("avg_heart_rate"), digits=0),
+            "max_hr": scaled(get("max_heart_rate"), digits=0),
+            # on foot the file counts strides, Garmin Connect shows steps
+            "cadence": scaled(cadence, 0.5 if on_foot else 1, 0),
+            "power_w": scaled(get("avg_power"), digits=0),
+            "ascent_m": scaled(get("total_ascent"), digits=0),
+            "descent_m": scaled(get("total_descent"), digits=0),
+        }
+    )
 
 
 # --------------------------------------------------------------------------- health
