@@ -1,0 +1,23 @@
+[project]
+name = "garmin-mcp"
+version = "1.0.0"
+description = "Serveur MCP local, en lecture seule, pour l'API personnelle de Garmin Connect"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "garmin-connect-personal-api-python==1.1.0",
+    "mcp>=2.4.1,<3",
+]
+
+[project.scripts]
+garmin-mcp = "garmin_mcp:main"
+
+[dependency-groups]
+dev = ["pytest>=9,<10"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+include = ["garmin_*.py"]
